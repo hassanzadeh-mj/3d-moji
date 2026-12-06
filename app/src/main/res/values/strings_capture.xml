@@ -6,11 +6,31 @@
 
     <!-- Library -->
     <string name="captures_title">Captures</string>
-    <string name="capture_new">New capture</string>
+    <string name="capture_new">Scan an object</string>
     <string name="captures_empty_title">Capture your first object</string>
-    <string name="captures_empty_body">Walk around an object with your phone. Strata:3D takes sharp photos from every side, ready for 3D reconstruction.</string>
+    <string name="captures_empty_body">Scan a tabletop object and save a 3D model. Photos and processing stay on this phone.</string>
+    <string name="scan_guide_title">Get your object ready</string>
+    <string name="scan_guide_object">Choose a matte object with visible detail, such as a shoe or a figurine. Set it on a table in even light.</string>
+    <string name="scan_guide_motion">Keep the object still. Walk around it slowly, then make a second pass from a higher angle.</string>
+    <string name="scan_import_photos">Use existing photos</string>
+    <string name="scan_importing">Copying photos to this device</string>
+    <string name="scan_import_error_title">Could not import photos</string>
+    <string name="scan_import_too_few">Select at least %1$d different JPEG photos of the same object.</string>
+    <string name="scan_import_failed">Some photos could not be opened. Select JPEG photos saved on this device.</string>
+    <string name="scan_open_camera">Open camera</string>
+    <string name="scan_check_again">Check again</string>
+    <string name="scan_unsupported">This phone needs the ARM64 scanning engine to build 3D models.</string>
+    <string name="scan_no_camera">A rear camera is required to scan an object.</string>
+    <string name="scan_storage">A typical scan needs %1$s of free space. Free some space and check again.</string>
+    <string name="scan_storage_unavailable">Could not check free space. Check again before opening the camera.</string>
+    <string name="scan_review_title">Review your scan</string>
+    <string name="scan_review_too_few">The model needs at least %1$d photos. You have %2$d so far.</string>
+    <string name="scan_review_body">%1$d photos saved. Before you finish, check that you walked around the whole object and made a higher pass.</string>
+    <string name="scan_keep_scanning">Keep scanning</string>
+    <string name="scan_finish">Finish scan</string>
     <string name="capture_untitled">Capture %1$s</string>
-    <string name="capture_stats">%1$d photos · %2$d%% covered · %3$s</string>
+    <string name="capture_import_stats">%1$d imported photos · %2$s</string>
+    <string name="capture_stats">%1$d photos · %2$d%% estimated coverage · %3$s</string>
     <string name="capture_interrupted">Interrupted · %1$d photos kept</string>
     <string name="capture_rename">Rename</string>
     <string name="capture_export">Export .zip</string>
@@ -42,7 +62,7 @@
     <!-- Capture screen -->
     <string name="capture_close">Close capture</string>
     <string name="capture_done">Done</string>
-    <string name="capture_coverage_desc">%1$d%% of the object covered</string>
+    <string name="capture_coverage_desc">%1$d%% estimated angle coverage</string>
     <string name="capture_leave_title">Keep this capture?</string>
     <string name="capture_leave_body">%1$d photos taken so far.</string>
     <string name="capture_keep">Keep</string>
@@ -56,11 +76,11 @@
     <!-- Summary -->
     <string name="capture_saved">Capture saved</string>
     <string name="capture_summary_photos">Photos</string>
-    <string name="capture_summary_covered">Covered</string>
+    <string name="capture_summary_covered">Est. coverage</string>
     <string name="capture_summary_size">Storage</string>
-    <string name="capture_summary_missing_low">Missing: some low angles.</string>
-    <string name="capture_summary_missing_mid">Missing: some angles from above.</string>
-    <string name="capture_summary_complete">Every side is covered.</string>
+    <string name="capture_summary_missing_low">Try another pass from lower down.</string>
+    <string name="capture_summary_missing_mid">Try another pass from a higher angle.</string>
+    <string name="capture_summary_complete">Both angle guides are filled.</string>
     <string name="capture_summary_next">Reconstruction arrives in a later update.</string>
 
     <!-- CameraX capture: object tap, smart shutter (approved mockups A–E, 2026-11-11). -->

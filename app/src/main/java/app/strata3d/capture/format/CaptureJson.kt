@@ -119,6 +119,7 @@ object CaptureJson {
                 field("placement", t.placement.id)
             }
         }
+        if (m.importedPhotos) field("importedPhotos", true)
         field("frameCount", m.frameCount)
         field("coverage", m.coverage)
         field("state", m.state.id)
@@ -163,6 +164,7 @@ object CaptureJson {
             arcoreVersion = root.get("arcoreVersion").asString(),
             target = target,
             frameCount = root.get("frameCount").asInt() ?: 0,
+            importedPhotos = root.get("importedPhotos").asBool() ?: false,
             coverage = root.get("coverage").asDouble() ?: 0.0,
             state = CaptureState.of(root.get("state").asString()),
             version = version,

@@ -53,8 +53,8 @@ object ModelExport {
                 if (!progress(40)) throw Cancelled()
                 val images = model.parts.mapNotNull { it.texture }.distinct().associateWith { File(modelDir, it).readBytes() }
                 if (!progress(70)) throw Cancelled()
-                out.write(glb(model, images))
-                progress(100)
+                writeGlb(model, images, out)
+                if (!progress(100)) throw Cancelled()
             }
             Format.OBJ_ZIP -> {
                 val files = files(modelDir)
@@ -83,7 +83,10 @@ object ModelExport {
      * converted from the app's frame (+z up) to glTF's (+y up): (x, y, z) → (x, z, −y), and from millimetres to metres
      * when the model is sized. Texture v is flipped (glTF's origin is the image's top-left).
      */
-    fun glb(model: TexturedObj, images: Map<String, ByteArray>): ByteArray {
+    fun glb(model: TexturedObj, images: Map<String, ByteArray>): ByteArray =
+        ByteArrayOutputStream().also { writeGlb(model, images, it) }.toByteArray()
+
+    private fun writeGlb(model: TexturedObj, images: Map<String, ByteArray>, out: OutputStream) {
         val bin = ByteArrayOutputStream()
         val views = StringBuilder(); val accessors = StringBuilder(); val prims = StringBuilder()
         val imageList = images.keys.toList()
@@ -134,11 +137,14 @@ object ModelExport {
             }
             append("\"accessors\":[$accessors],\"bufferViews\":[$views],\"buffers\":[{\"byteLength\":${bin.size()}}]}")
         }.toByteArray(Charsets.UTF_8).let { j -> j + ByteArray((4 - j.size % 4) % 4) { 0x20 } }
-        val body = bin.toByteArray()
-        val out = ByteBuffer.allocate(12 + 8 + json.size + 8 + body.size).order(ByteOrder.LITTLE_ENDIAN)
-        out.putInt(0x46546C67).putInt(2).putInt(out.capacity())
-        out.putInt(json.size).putInt(0x4E4F534A).put(json)
-        out.putInt(body.size).putInt(0x004E4942).put(body)
-        return out.array()
+        val header = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+        header.putInt(0x46546C67).putInt(2).putInt(28 + json.size + bin.size())
+        header.putInt(json.size).putInt(0x4E4F534A)
+        out.write(header.array())
+        out.write(json)
+        val binHeader = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
+        binHeader.putInt(bin.size()).putInt(0x004E4942)
+        out.write(binHeader.array())
+        bin.writeTo(out)
     }
 }

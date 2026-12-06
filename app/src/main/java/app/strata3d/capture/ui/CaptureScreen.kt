@@ -63,6 +63,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.strata3d.R
+import app.strata3d.capture.recon.ReconRunner
 import app.strata3d.capture.CameraXCapture
 import app.strata3d.capture.CameraXCapture.Mode
 import app.strata3d.capture.CameraXCapture.Notice
@@ -80,7 +81,7 @@ private val Track = Color(0xFF565C63)
 
 /** The live capture screen. [onFinished] gets the saved capture's id, or null when nothing was kept. */
 @Composable
-fun CaptureScreen(store: CaptureStore, onFinished: (String?) -> Unit) {
+fun CaptureScreen(store: CaptureStore, supplemental: Boolean = false, onFinished: (String?) -> Unit) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = remember {
@@ -89,6 +90,7 @@ fun CaptureScreen(store: CaptureStore, onFinished: (String?) -> Unit) {
     }
     val state by engine.state.collectAsState()
     var confirmLeave by remember { mutableStateOf(false) }
+    var reviewCapture by remember { mutableStateOf(false) }
 
     // Leaving the screen releases the camera and sensors, and keeps an unfinished capture.
     DisposableEffect(Unit) { onDispose { engine.shutdown() } }
@@ -201,7 +203,7 @@ fun CaptureScreen(store: CaptureStore, onFinished: (String?) -> Unit) {
                     onClick = { if (state.mode == Mode.SMART) engine.togglePause() else engine.manualShutter() },
                 )
                 Box(Modifier.width(72.dp), contentAlignment = Alignment.CenterEnd) {
-                    TextButton(onClick = { engine.finish() }, enabled = state.photoCount > 0) {
+                    TextButton(onClick = { reviewCapture = true }, enabled = state.photoCount > 0 && state.phase != Phase.SAVING) {
                         Text(stringResource(R.string.capture_done), color = OnScrim, modifier = Modifier.alpha(if (state.photoCount > 0) 1f else 0.4f))
                     }
                 }
@@ -209,6 +211,32 @@ fun CaptureScreen(store: CaptureStore, onFinished: (String?) -> Unit) {
         }
     }
 
+    if (reviewCapture) {
+        val tooFew = !supplemental && state.photoCount < ReconRunner.MIN_PHOTOS
+        AlertDialog(
+            onDismissRequest = { reviewCapture = false },
+            title = { Text(stringResource(R.string.scan_review_title)) },
+            text = {
+                Text(
+                    when {
+                        supplemental -> stringResource(R.string.recon_coverage_camera_review, state.photoCount)
+                        tooFew -> stringResource(R.string.scan_review_too_few, ReconRunner.MIN_PHOTOS, state.photoCount)
+                        else -> stringResource(R.string.scan_review_body, state.photoCount)
+                    },
+                )
+            },
+            confirmButton = {
+                Button(onClick = { reviewCapture = false }, enabled = state.phase != Phase.SAVING) {
+                    Text(stringResource(R.string.scan_keep_scanning))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { reviewCapture = false; engine.finish() }) {
+                    Text(stringResource(if (supplemental) R.string.recon_coverage_camera_save else R.string.scan_finish))
+                }
+            },
+        )
+    }
     if (confirmLeave) {
         AlertDialog(
             onDismissRequest = { confirmLeave = false },

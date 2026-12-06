@@ -60,6 +60,11 @@ class CaptureFormatTest {
         assertEquals(m, CaptureJson.decodeManifest(CaptureJson.encodeManifest(m)))
     }
 
+    @Test fun importedPhotosRoundTripWithoutCameraCoverage() {
+        val imported = manifest(CaptureState.COMPLETE).copy(id = "imported", frameCount = 29, importedPhotos = true)
+        assertEquals(imported, CaptureJson.decodeManifest(CaptureJson.encodeManifest(imported)))
+    }
+
     @Test fun surfaceTargetKeepsBaseAndCentreExplicit() {
         val t = CaptureTarget.onSurface(Vec3(0.1, -0.7, -0.4), 0.12)
         assertEquals(-0.58, t.center.y, 1e-12)
@@ -180,6 +185,16 @@ class CaptureFormatTest {
         // A frame whose image never landed is ignored too.
         store.appendFrame(dir, frame(5))
         assertEquals(3, store.readFrames(dir).size)
+    }
+
+    @Test fun addingPhotosNeverReusesARecordedImageNumber() {
+        val store = CaptureStore(tmp.newFolder("supplemental"))
+        val dir = store.create(manifest()).dir
+        File(dir, CaptureStore.imageName(1)).writeBytes(byteArrayOf(1))
+        store.appendFrame(dir, frame(1))
+        store.appendFrame(dir, frame(2)) // Interrupted between writing the record and moving the image.
+        assertEquals(listOf(1), store.readFrames(dir).map { it.index })
+        assertEquals(3, store.nextImageIndex(dir))
     }
 
     @Test fun listingRepairsAnInterruptedRecordingButNotTheActiveOne() {

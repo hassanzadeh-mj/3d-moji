@@ -10,7 +10,7 @@ import java.util.Locale
 object ReconPlan {
 
     enum class Stage(val id: String) {
-        IMPORT("import"), CAMERAS("cameras"), BOX("box"), DEPTH("depth"), POINTS("points"),
+        IMPORT("import"), CAMERAS("cameras"), BOX("box"), MASKS("masks"), DEPTH("depth"), POINTS("points"),
         SURFACE("surface"), GROUND("ground"), CLEAN("clean"), TEXTURE("texture");
 
         companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } }
@@ -47,8 +47,8 @@ object ReconPlan {
     /** SfM runs at most this many times when too few photos are placed (re-solving reuses the saved matching). */
     const val SFM_ATTEMPTS = 5
 
-    /** Photos placed below which SfM is re-solved: 60 % of the photos. */
-    fun goodPlacement(photos: Int): Int = (photos * 0.6).toInt().coerceAtLeast(1)
+    /** Retry below 60 % placement or the minimum needed to build, whichever is greater. */
+    fun goodPlacement(photos: Int): Int = maxOf(minPlacement(photos), (photos * 0.6).toInt())
 
     /** Photos placed below which the build stops (too few to build from): 30 % of the photos, and at least 10. */
     fun minPlacement(photos: Int): Int = maxOf(ReconRunner.MIN_PHOTOS, (photos * 0.3).toInt())
@@ -95,10 +95,10 @@ object ReconPlan {
         /** OpenMVS tools run in the working folder (they resolve image paths against it); paths are relative to it. */
         fun omvsImport(threads: Int) =
             listOf("-i", ".", "-o", "scene.mvs", "--image-folder", "images/", "--max-threads", "$threads")
-        fun omvsDensify(threads: Int) = listOf(
+        fun omvsDensify(threads: Int, maskDirectory: String? = null) = listOf(
             "scene.mvs", "-o", "scene_dense.mvs", "--import-roi-file", "roi.txt", "--resolution-level", "2",
             "--min-resolution", "$DENSE_MIN_RESOLUTION", "--max-threads", "$threads",
-        )
+        ) + if (maskDirectory == null) emptyList() else listOf("--mask-path", maskDirectory, "--ignore-mask-label", "0")
         fun omvsMesh(threads: Int) =
             listOf("scene_dense.mvs", "-o", "scene_mesh.mvs", "--target-face-num", "$TARGET_FACES", "--max-threads", "$threads")
         fun ground(height: Double, input: String, out: String) =

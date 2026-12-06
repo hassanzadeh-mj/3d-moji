@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Strata-3D"
+rootProject.name = "ObjectScanner"
 include(":app")

@@ -47,7 +47,7 @@ import app.strata3d.R
 /** The information pages opened from the settings menu. */
 enum class InfoPage(val title: Int) {
     SUPPORT(R.string.info_support), HELP(R.string.info_help), ABOUT(R.string.info_about),
-    CREDITS(R.string.info_credits), LICENSE(R.string.info_license),
+    PRIVACY(R.string.info_privacy), CREDITS(R.string.info_credits), LICENSE(R.string.info_license),
 }
 
 /** One credited project: "name" by author (link) = what it is used for here. */
@@ -90,6 +90,7 @@ fun InfoPageDialog(page: InfoPage, onDismiss: () -> Unit) {
                     when (page) {
                         InfoPage.SUPPORT -> Body(stringResource(R.string.support_body))
                         InfoPage.HELP -> Body(stringResource(R.string.help_body))
+                        InfoPage.PRIVACY -> Body(stringResource(R.string.privacy_body))
                         InfoPage.ABOUT -> {
                             Text(appVersion(LocalContext.current), style = MaterialTheme.typography.titleMedium)
                             Body(stringResource(R.string.about_body))

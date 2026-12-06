@@ -106,6 +106,7 @@ import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Photo
+import androidx.compose.material.icons.outlined.PrivacyTip
 import androidx.compose.material.icons.outlined.VolunteerActivism
 import androidx.compose.material.icons.outlined.Straighten
 import androidx.compose.material3.AlertDialog
@@ -950,8 +951,8 @@ private fun SettingsPanel(
                     HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 16.dp))
                     listOf(
                         InfoPage.SUPPORT to Icons.Outlined.VolunteerActivism, InfoPage.HELP to Icons.AutoMirrored.Outlined.HelpOutline,
-                        InfoPage.ABOUT to Icons.Outlined.Info, InfoPage.CREDITS to Icons.Outlined.Groups,
-                        InfoPage.LICENSE to Icons.Outlined.Gavel,
+                        InfoPage.ABOUT to Icons.Outlined.Info, InfoPage.PRIVACY to Icons.Outlined.PrivacyTip,
+                        InfoPage.CREDITS to Icons.Outlined.Groups, InfoPage.LICENSE to Icons.Outlined.Gavel,
                     ).forEach { (page, icon) ->
                         PanelItem(icon = icon, label = stringResource(page.title), onClick = { infoPage = page })
                     }
@@ -1121,21 +1122,21 @@ private fun EmptyState(onOpen: () -> Unit, onCapture: () -> Unit, modifier: Modi
             textAlign = TextAlign.Center,
         )
         Button(
-            onClick = onOpen,
-            colors = ButtonDefaults.buttonColors(containerColor = BrandCyan, contentColor = OnBrandCyan),
-        ) {
-            Icon(Icons.Outlined.FolderOpen, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.open_file))
-        }
-        OutlinedButton(
             onClick = onCapture,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.accentText),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.accentText),
+            colors = ButtonDefaults.buttonColors(containerColor = BrandCyan, contentColor = OnBrandCyan),
         ) {
             Icon(Icons.Outlined.CameraAlt, contentDescription = null)
             Spacer(Modifier.width(8.dp))
             Text(stringResource(R.string.capture_object))
+        }
+        OutlinedButton(
+            onClick = onOpen,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.accentText),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.accentText),
+        ) {
+            Icon(Icons.Outlined.FolderOpen, contentDescription = null)
+            Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.open_file))
         }
     }
 }

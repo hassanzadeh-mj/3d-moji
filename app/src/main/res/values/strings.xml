@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Strata:3D</string>
+    <string name="app_name">Object Scanner</string>
     <string name="open_file">Open 3D model</string>
     <string name="model_info">Model info</string>
     <string name="settings">Settings</string>
@@ -63,8 +63,8 @@
     <string name="show_grid">Show grid</string>
     <string name="model_color">Model colour</string>
     <string name="close_model">Close model</string>
-    <string name="empty_title">No model loaded</string>
-    <string name="empty_body">Open an STL, OBJ, PLY, 3MF, glTF or GLB file from your device, or use \"Open with\" / \"Share\" from any file manager.</string>
+    <string name="empty_title">Scan an object</string>
+    <string name="empty_body">Turn photos into a textured 3D model. All processing happens on this phone.</string>
     <string name="loading">Loading…</string>
     <string name="loading_named">Loading %1$s…</string>
     <string name="mode_solid_desc">Solid view</string>

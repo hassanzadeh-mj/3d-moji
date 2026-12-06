@@ -267,7 +267,11 @@ private fun CaptureRow(
                 Text(stringResource(R.string.capture_interrupted, m.frameCount), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else {
                 Text(
-                    stringResource(R.string.capture_stats, m.frameCount, (m.coverage * 100).toInt(), Formatter.formatShortFileSize(context, capture.sizeBytes)),
+                    if (m.importedPhotos) {
+                        stringResource(R.string.capture_import_stats, m.frameCount, Formatter.formatShortFileSize(context, capture.sizeBytes))
+                    } else {
+                        stringResource(R.string.capture_stats, m.frameCount, (m.coverage * 100).toInt(), Formatter.formatShortFileSize(context, capture.sizeBytes))
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

@@ -6,7 +6,7 @@
 # core.longpaths, since oneTBB has paths longer than the Windows default limit).
 set -euo pipefail
 cd "$(dirname "$0")"
-SDK="${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${LOCALAPPDATA:-$HOME}/Android/Sdk}}"
 NDK="$SDK/ndk/29.0.14206865"
 CM="$SDK/cmake/3.22.1/bin"
 TC="$NDK/build/cmake/android.toolchain.cmake"
@@ -18,7 +18,10 @@ mkdir -p "$W/src" "$W/bin"
 [ -d "$W/src/libjpeg-turbo" ] || git -c core.longpaths=true clone -q --depth 1 --branch 3.2.1 https://github.com/libjpeg-turbo/libjpeg-turbo.git "$W/src/libjpeg-turbo"
 [ -d "$W/src/libpng" ] || git -c core.longpaths=true clone -q --depth 1 --branch v1.6.59 https://github.com/pnggroup/libpng.git "$W/src/libpng"
 
-common=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$CM/ninja.exe" "-DCMAKE_TOOLCHAIN_FILE=$TC" -DANDROID_ABI=arm64-v8a
+NINJA="$CM/ninja"
+[ -x "$NINJA" ] || NINJA="$CM/ninja.exe"
+[ -x "$NINJA" ] || { echo "Ninja not found in $CM" >&2; exit 1; }
+common=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$NINJA" "-DCMAKE_TOOLCHAIN_FILE=$TC" -DANDROID_ABI=arm64-v8a
         -DANDROID_PLATFORM=26 -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$W/arm64")
 "$CM/cmake" -S "$W/src/libjpeg-turbo" -B "$W/build/jpeg" "${common[@]}" -DENABLE_SHARED=OFF -DWITH_TURBOJPEG=OFF -DWITH_TOOLS=OFF -DWITH_TESTS=OFF
 "$CM/cmake" --build "$W/build/jpeg" --target install

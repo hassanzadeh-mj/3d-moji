@@ -66,11 +66,27 @@ class ReconPlanTest {
         assertNull(ReconPlan.medianDistance("no distance here"))
     }
 
+    @Test fun `test masks opt in to excluding black background during densification`() {
+        assertEquals(
+            ReconPlan.Args.omvsDensify(4) + listOf("--mask-path", "/private/test masks", "--ignore-mask-label", "0"),
+            ReconPlan.Args.omvsDensify(4, "/private/test masks"),
+        )
+    }
+
     @Test fun `placement thresholds for re-solving and stopping`() {
         assertEquals(34, ReconPlan.goodPlacement(58))      // 4 or 33 of 58 placed: re-solve; 49 of 58: fine
+        assertEquals(10, ReconPlan.goodPlacement(11))     // 9 of 11 needs another attempt
+        assertEquals(10, ReconPlan.goodPlacement(10))
         assertEquals(17, ReconPlan.minPlacement(58))       // fewer than 17 of 58 after all attempts: stop
         assertEquals(10, ReconPlan.minPlacement(20))       // never fewer than 10 photos
         assertEquals(5, ReconPlan.SFM_ATTEMPTS)
+    }
+
+    @Test fun `alternate feature scale is limited to small valid photos`() {
+        assertTrue(SmallPhotoRetry.supports(640, 480))
+        assertTrue(SmallPhotoRetry.supports(450, 800))
+        assertFalse(SmallPhotoRetry.supports(1600, 901))
+        assertFalse(SmallPhotoRetry.supports(0, 480))
     }
 
     @Test fun `storage need grows with photos`() {

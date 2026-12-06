@@ -62,13 +62,24 @@ class CaptureStore(val root: File) {
      * All readable frames. A damaged line (for example the last one, if the app died mid-write) is skipped, and so
      * is a frame whose image file is missing.
      */
-    fun readFrames(dir: File): List<FrameRecord> {
+    fun readFrames(dir: File): List<FrameRecord> =
+        readFrameRecords(dir).filter { File(dir, it.image).isFile }
+
+    /** Skip a recorded number even if an interruption prevented writing its image. */
+    internal fun nextImageIndex(dir: File): Int {
+        val lastRecord = readFrameRecords(dir).maxOfOrNull { it.index } ?: 0
+        val lastImage = File(dir, IMAGES).listFiles().orEmpty()
+            .filter { it.extension == "jpg" }.mapNotNull { it.nameWithoutExtension.toIntOrNull() }.maxOrNull() ?: 0
+        return maxOf(lastRecord, lastImage) + 1
+    }
+
+    private fun readFrameRecords(dir: File): List<FrameRecord> {
         val f = File(dir, FRAMES)
         if (!f.isFile) return emptyList()
         return f.readLines(Charsets.UTF_8).mapNotNull { line ->
             if (line.isBlank()) return@mapNotNull null
             try { CaptureJson.decodeFrame(line) } catch (e: CaptureFormatException) { null }
-        }.filter { File(dir, it.image).isFile }
+        }
     }
 
     /**

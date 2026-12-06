@@ -136,7 +136,7 @@ fun BoxReviewScreen(captureDir: File, sceneDir: File, onBuild: () -> Unit, onBac
                     Button(
                         onClick = { saving = true }, enabled = !saving, modifier = Modifier.weight(1.4f),
                         colors = ButtonDefaults.buttonColors(containerColor = Cyan, contentColor = OnCyan),
-                    ) { Text(stringResource(R.string.recon_build)) }
+                    ) { Text(stringResource(R.string.recon_masks_box_apply)) }
                 }
             }
         }

@@ -7,7 +7,7 @@
 # features2d/flann (Apache-2.0), CGAL 6.0.1 header-only (GPL-3.0+/LGPL-3.0+), VCGLib (GPL-3.0+), nanoflann (BSD-2).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-SDK="${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}"
+SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-${LOCALAPPDATA:-$HOME}/Android/Sdk}}"
 NDK="$SDK/ndk/29.0.14206865"
 CM="$SDK/cmake/3.22.1/bin"
 TC="$NDK/build/cmake/android.toolchain.cmake"
@@ -25,7 +25,10 @@ clone https://github.com/jlblancoc/nanoflann.git nanoflann v1.6.2
 [ -d "$W/src/boost" ] || { mkdir -p "$W/src/boost"; curl -sSfL https://github.com/boostorg/boost/releases/download/boost-1.87.0/boost-1.87.0-cmake.tar.xz | tar -xJ -C "$W/src/boost" --strip-components=1; }
 [ -f "$W/src/openmvs/.android-patched" ] || { git -C "$W/src/openmvs" apply --ignore-whitespace "$(pwd)/openmvs/openmvs-android.patch"; touch "$W/src/openmvs/.android-patched"; }
 
-common=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$CM/ninja.exe" "-DCMAKE_TOOLCHAIN_FILE=$TC" -DANDROID_ABI=arm64-v8a
+NINJA="$CM/ninja"
+[ -x "$NINJA" ] || NINJA="$CM/ninja.exe"
+[ -x "$NINJA" ] || { echo "Ninja not found in $CM" >&2; exit 1; }
+common=(-G Ninja "-DCMAKE_MAKE_PROGRAM=$NINJA" "-DCMAKE_TOOLCHAIN_FILE=$TC" -DANDROID_ABI=arm64-v8a
         -DANDROID_PLATFORM=26 -DANDROID_STL=c++_static -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$P"
         "-DCMAKE_FIND_ROOT_PATH=$P" -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DBUILD_SHARED_LIBS=OFF)
 

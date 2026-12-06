@@ -29,7 +29,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,10 +42,15 @@ import androidx.core.content.FileProvider
 import app.strata3d.R
 import app.strata3d.capture.recon.ModelExport
 import app.strata3d.capture.recon.ModelExport.Format
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 private sealed interface ExportState {
     data object Choosing : ExportState
@@ -66,36 +70,75 @@ fun ExportSheet(modelDir: File, baseName: String, sized: Boolean, onDismiss: () 
     val scope = rememberCoroutineScope()
     var format by remember { mutableStateOf(Format.GLB) }
     var state by remember { mutableStateOf<ExportState>(ExportState.Choosing) }
-    var cancelled by remember { mutableStateOf(false) }
+    val cancelled = remember { AtomicBoolean() }
     val sizes = remember(modelDir) { Format.entries.associateWith { ModelExport.estimateBytes(modelDir, it) } }
     val fileName = "$baseName.${format.extension}"
 
     fun run(target: Uri, display: String, share: Boolean) {
-        cancelled = false
+        cancelled.set(false)
+        val selectedFormat = format
         state = ExportState.Writing(0)
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
+                var staged: File? = null
+                var complete = false
                 try {
-                    context.contentResolver.openOutputStream(target, "wt")!!.use { out ->
-                        ModelExport.write(modelDir, format, out) { p -> state = ExportState.Writing(p); !cancelled }
+                    val candidate = File.createTempFile("model-", ".tmp", context.cacheDir)
+                    staged = candidate
+                    candidate.outputStream().buffered().use { out ->
+                        ModelExport.write(modelDir, selectedFormat, out) { percent ->
+                            state = ExportState.Writing(percent * 9 / 10)
+                            isActive && !cancelled.get()
+                        }
                     }
+                    ensureActive()
+                    if (cancelled.get()) throw ModelExport.Cancelled()
+                    val stream = context.contentResolver.openOutputStream(target, "wt")
+                        ?: throw IOException("could not open export destination")
+                    stream.use { out ->
+                        candidate.inputStream().buffered().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            val length = candidate.length().coerceAtLeast(1)
+                            var copied = 0L
+                            while (true) {
+                                ensureActive()
+                                if (cancelled.get()) throw ModelExport.Cancelled()
+                                val size = input.read(buffer)
+                                if (size < 0) break
+                                out.write(buffer, 0, size)
+                                copied += size
+                                state = ExportState.Writing(90 + (copied * 9 / length).toInt())
+                            }
+                        }
+                    }
+                    complete = true
                     true
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    android.util.Log.e("ExportSheet", "export", e)
-                    if (!share) runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }   // no half-written file
+                    if (e !is ModelExport.Cancelled) android.util.Log.e("ExportSheet", "export", e)
                     false
+                } catch (e: OutOfMemoryError) {
+                    android.util.Log.e("ExportSheet", "export ran out of memory", e)
+                    false
+                } finally {
+                    staged?.delete()
+                    if (!complete) runCatching {
+                        if (share) context.contentResolver.delete(target, null, null)
+                        else DocumentsContract.deleteDocument(context.contentResolver, target)
+                    }
                 }
             }
             when {
-                cancelled -> { state = ExportState.Choosing }
+                !ok && cancelled.get() -> state = ExportState.Choosing
                 !ok -> state = ExportState.Failed
                 share -> {
                     state = ExportState.Choosing
-                    val send = Intent(Intent.ACTION_SEND).setType(format.mime).putExtra(Intent.EXTRA_STREAM, target)
+                    val send = Intent(Intent.ACTION_SEND).setType(selectedFormat.mime).putExtra(Intent.EXTRA_STREAM, target)
                         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     context.startActivity(Intent.createChooser(send, null))
                 }
-                else -> state = ExportState.Saved(display, target, format.mime)
+                else -> state = ExportState.Saved(display, target, selectedFormat.mime)
             }
         }
     }
@@ -111,7 +154,7 @@ fun ExportSheet(modelDir: File, baseName: String, sized: Boolean, onDismiss: () 
                 is ExportState.Writing -> {
                     Text(stringResource(R.string.export_writing, format.extension.uppercase(), s.percent), style = MaterialTheme.typography.bodyMedium)
                     LinearProgressIndicator(progress = { s.percent / 100f }, modifier = Modifier.fillMaxWidth().height(5.dp))
-                    OutlinedButton(onClick = { cancelled = true }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.cancel)) }
+                    OutlinedButton(onClick = { cancelled.set(true) }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.cancel)) }
                 }
                 is ExportState.Saved -> {
                     Row(verticalAlignment = Alignment.CenterVertically) {

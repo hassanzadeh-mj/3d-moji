@@ -7,9 +7,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -26,43 +29,62 @@ import java.io.File
  */
 class ReconService : Service() {
 
-    @Volatile private var runner: ReconRunner? = null
-    private var worker: Thread? = null
+    private val mainThread = Handler(Looper.getMainLooper())
+    private var runner: ReconRunner? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        runner?.cancel()
+        runner = null
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_CANCEL -> { runner?.cancel(); return START_NOT_STICKY }
             ACTION_START, ACTION_RESUME -> {
                 val id = intent.getStringExtra(EXTRA_CAPTURE_ID) ?: return START_NOT_STICKY
-                if (worker != null) {
+                if (runner != null) {
                     Log.w(TAG, "already reconstructing; ignoring $id")
                     return START_NOT_STICKY
                 }
                 startInForeground(notification(getString(R.string.recon_notification_starting)))
-                startJob(id, review = intent.getBooleanExtra(EXTRA_REVIEW, false), resume = intent.action == ACTION_RESUME)
+                val resume = intent.action == ACTION_RESUME
+                val debug = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+                val useTestMasks = debug && resume && intent.getBooleanExtra(EXTRA_TEST_MASKS, false)
+                val testReview = debug && !resume && intent.getBooleanExtra(EXTRA_TEST_REVIEW, false)
+                val useObjectMasks = resume && !useTestMasks && intent.getBooleanExtra(EXTRA_OBJECT_MASKS, false)
+                startJob(id, testReview || intent.getBooleanExtra(EXTRA_REVIEW, false), resume, useTestMasks, useObjectMasks)
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun startJob(captureId: String, review: Boolean, resume: Boolean) {
+    private fun startJob(captureId: String, review: Boolean, resume: Boolean, useTestMasks: Boolean, useObjectMasks: Boolean) {
         val captureDir = File(File(filesDir, CaptureStore.DIR), captureId)
-        val r = ReconRunner(captureDir, workRoot(this), File(applicationInfo.nativeLibraryDir))
+        val masks = if (useTestMasks) File(filesDir, "recon-masks").resolve(captureId) else null
+        val r = ReconRunner(
+            captureDir, workRoot(this), File(applicationInfo.nativeLibraryDir),
+            testMaskDirectory = masks, maskContext = applicationContext, useObjectMasks = useObjectMasks,
+        )
         runner = r
         val wake = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "strata3d:recon")
-        worker = Thread({
-            wake.acquire(MAX_JOB_MS)
+        Thread({
             try {
+                wake.acquire(MAX_JOB_MS)
                 val final = r.run(review = review, resume = resume) { s -> updateNotification(s) }
                 if (final.state == ReconStatus.State.REVIEW) postReviewNotification(captureId)
             } finally {
                 if (wake.isHeld) wake.release()
-                runner = null; worker = null
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
+                mainThread.post {
+                    if (runner === r) {
+                        runner = null
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                }
             }
         }, "strata-recon").apply { start() }
     }
@@ -127,6 +149,9 @@ class ReconService : Service() {
         const val EXTRA_CAPTURE_ID = "captureId"
         /** Boolean: pause after the object box for the user's check. */
         const val EXTRA_REVIEW = "review"
+        private const val EXTRA_OBJECT_MASKS = "objectMasks"
+        private const val EXTRA_TEST_MASKS = "testMasks"
+        private const val EXTRA_TEST_REVIEW = "testReview"
         /** For the capture activity: open this capture's summary. */
         const val EXTRA_OPEN_CAPTURE = "app.strata3d.capture.OPEN_CAPTURE"
         private const val REVIEW_NOTIFICATION_ID = 3002
@@ -137,18 +162,21 @@ class ReconService : Service() {
 
         fun workRoot(context: Context) = File(context.filesDir, "recon")
 
-        fun start(context: Context, captureId: String, review: Boolean = false) {
+        fun start(context: Context, captureId: String, review: Boolean = false, testReview: Boolean = false) {
             ContextCompat.startForegroundService(
                 context, Intent(context, ReconService::class.java).setAction(ACTION_START)
-                    .putExtra(EXTRA_CAPTURE_ID, captureId).putExtra(EXTRA_REVIEW, review),
+                    .putExtra(EXTRA_CAPTURE_ID, captureId).putExtra(EXTRA_REVIEW, review)
+                    .putExtra(EXTRA_TEST_REVIEW, testReview),
             )
         }
 
         /** Continues a build paused for review, with the box the user saved in the scene. */
-        fun resume(context: Context, captureId: String) {
+        fun resume(context: Context, captureId: String, useTestMasks: Boolean = false, useObjectMasks: Boolean = false) {
             context.getSystemService(NotificationManager::class.java).cancel(REVIEW_NOTIFICATION_ID)
             ContextCompat.startForegroundService(
-                context, Intent(context, ReconService::class.java).setAction(ACTION_RESUME).putExtra(EXTRA_CAPTURE_ID, captureId),
+                context, Intent(context, ReconService::class.java).setAction(ACTION_RESUME)
+                    .putExtra(EXTRA_CAPTURE_ID, captureId).putExtra(EXTRA_TEST_MASKS, useTestMasks)
+                    .putExtra(EXTRA_OBJECT_MASKS, useObjectMasks),
             )
         }
 
@@ -165,6 +193,7 @@ class ReconService : Service() {
                 ReconPlan.Stage.IMPORT -> R.string.recon_stage_import
                 ReconPlan.Stage.CAMERAS -> R.string.recon_stage_cameras
                 ReconPlan.Stage.BOX -> R.string.recon_stage_box
+                ReconPlan.Stage.MASKS -> R.string.recon_stage_masks
                 ReconPlan.Stage.DEPTH -> R.string.recon_stage_depth
                 ReconPlan.Stage.POINTS -> R.string.recon_stage_points
                 ReconPlan.Stage.SURFACE -> R.string.recon_stage_surface

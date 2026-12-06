@@ -51,8 +51,8 @@ import java.text.NumberFormat
  * - C: model ready: a picture of the model, honest stats (photos used), the real size (or "Size not set"),
  *   **Open in viewer**, **Export model**, the review switch and **Build again**;
  * - D: couldn't build: plain reason, technical detail underneath, **Try again**;
- * - F: paused for the user's check of the object box: **Check the box**, **Cancel**.
- * The "Review the box before building" switch (mockup 2) sits in A and C; it starts off every time.
+ * - F: paused for the user to review coverage: **Review coverage**, **Cancel**.
+ * The coverage review switch is enabled by default in A and C.
  *
  * [status] is the capture's last reconstruction; [interrupted] is true when it says "running" but the
  * reconstruction process is gone (the app was closed or the phone restarted).
@@ -65,6 +65,7 @@ fun BuildModelCard(
     review: Boolean,
     onReviewChange: (Boolean) -> Unit,
     onBuild: () -> Unit,
+    onNewCapture: () -> Unit,
     onCancel: () -> Unit,
     onOpen: () -> Unit,
     onCheckBox: () -> Unit,
@@ -82,7 +83,10 @@ fun BuildModelCard(
     when (state) {
         State.RUNNING -> Building(status!!, onCancel, modifier)
         State.DONE -> Ready(status!!, size, onSize, preview, onOpen, onExport, review, onReviewChange, onBuild, modifier)
-        State.FAILED -> Failed(if (interrupted) status!!.copy(error = Error.INTERRUPTED) else status!!, onBuild, modifier)
+        State.FAILED -> Failed(
+            if (interrupted) status!!.copy(error = Error.INTERRUPTED) else status!!,
+            onBuild, onNewCapture, !buildingElsewhere, modifier,
+        )
         State.REVIEW -> Paused(status!!, onCheckBox, onCancel, modifier)
         State.CANCELLED, null -> Start(cancelled = state == State.CANCELLED, enabled = !buildingElsewhere, review, onReviewChange, onBuild, modifier)
     }
@@ -109,11 +113,11 @@ private fun Start(cancelled: Boolean, enabled: Boolean, review: Boolean, onRevie
             if (cancelled) Text(stringResource(R.string.recon_cancelled_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         ReviewSwitch(review, onReviewChange)
-        Button(onClick = onBuild, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.recon_build)) }
+        Button(onClick = onBuild, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(stringResource(if (review) R.string.recon_analyze_photos else R.string.recon_build)) }
     }
 }
 
-/** "Review the box before building" (mockup 2): before the first build and next to Build again; off every time. */
+/** Offer coverage review before starting a new reconstruction. */
 @Composable
 private fun ReviewSwitch(review: Boolean, onReviewChange: (Boolean) -> Unit) {
     Panel(Modifier) {
@@ -132,9 +136,6 @@ private fun Building(s: ReconStatus, onCancel: () -> Unit, modifier: Modifier) {
     LaunchedEffect(Unit) { while (true) { delay(1000); now = System.currentTimeMillis() } }
     val stages = Stage.entries
     val index = s.stage?.let { stages.indexOf(it) } ?: 0
-    // Progress: whole stages done, plus the fraction of the depth batches.
-    val within = if (s.steps > 0) (s.step - 1).coerceAtLeast(0).toFloat() / s.steps else 0f
-    val progress = ((index + within) / stages.size).coerceIn(0f, 1f)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Panel(Modifier) {
             Text(stringResource(R.string.recon_building), style = MaterialTheme.typography.titleSmall)
@@ -142,7 +143,7 @@ private fun Building(s: ReconStatus, onCancel: () -> Unit, modifier: Modifier) {
                 stringResource(R.string.recon_step, index + 1, stages.size, ReconService.stageText(context, s)),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(5.dp))
+            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(5.dp))
             Text(stringResource(R.string.recon_elapsed, duration(now - s.startedAt)), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             stages.take(index + 1).forEachIndexed { i, st ->
                 val done = i < index
@@ -166,7 +167,7 @@ private fun Paused(s: ReconStatus, onCheckBox: () -> Unit, onCancel: () -> Unit,
         Panel(Modifier) {
             Text(stringResource(R.string.recon_review_title), style = MaterialTheme.typography.titleSmall)
             Text(stringResource(R.string.recon_review_body, s.placed, s.photos), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            for (st in listOf(Stage.IMPORT, Stage.CAMERAS, Stage.BOX)) {
+            for (st in listOf(Stage.IMPORT, Stage.CAMERAS, Stage.BOX, Stage.MASKS)) {
                 val name = ReconService.stageText(context, ReconStatus(s.captureId, State.RUNNING, st))
                 val label = if (st == Stage.CAMERAS && s.photos > 0) stringResource(R.string.recon_placed_detail, name, s.placed, s.photos) else name
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -231,12 +232,18 @@ private fun Ready(
             Text(stringResource(R.string.export_model), modifier = Modifier.padding(start = 8.dp))
         }
         ReviewSwitch(review, onReviewChange)
-        OutlinedButton(onClick = onBuild, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.recon_build_again)) }
+        OutlinedButton(onClick = onBuild, modifier = Modifier.fillMaxWidth()) { Text(stringResource(if (review) R.string.recon_analyze_photos else R.string.recon_build_again)) }
     }
 }
 
 @Composable
-private fun Failed(s: ReconStatus, onBuild: () -> Unit, modifier: Modifier) {
+private fun Failed(
+    s: ReconStatus,
+    onBuild: () -> Unit,
+    onNewCapture: () -> Unit,
+    canBuild: Boolean,
+    modifier: Modifier,
+) {
     val context = LocalContext.current
     val message = when (s.error) {
         Error.UNSUPPORTED_DEVICE -> R.string.recon_err_unsupported
@@ -255,7 +262,16 @@ private fun Failed(s: ReconStatus, onBuild: () -> Unit, modifier: Modifier) {
             val detail = listOfNotNull(s.stage?.let { ReconService.stageText(context, s.copy(steps = 0)) }, s.detail).joinToString(" · ")
             if (detail.isNotEmpty()) Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
         }
-        if (s.error != Error.UNSUPPORTED_DEVICE) Button(onClick = onBuild, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.recon_try_again)) }
+        when (s.error) {
+            Error.TOO_FEW_PHOTOS_PLACED, Error.NO_OBJECT, Error.TAP_OUTSIDE ->
+                Button(onClick = onNewCapture, modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(R.string.recon_rescan))
+                }
+            Error.UNSUPPORTED_DEVICE -> Unit
+            else -> Button(onClick = onBuild, enabled = canBuild, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.recon_try_again))
+            }
+        }
     }
 }
 

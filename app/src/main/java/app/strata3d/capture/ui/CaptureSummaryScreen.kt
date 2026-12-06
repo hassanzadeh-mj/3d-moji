@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import app.strata3d.R
 import app.strata3d.capture.CameraXCapture
 import app.strata3d.capture.recon.ModelSize
+import app.strata3d.capture.recon.PublishedModel
 import app.strata3d.capture.recon.ReconStatus
 import app.strata3d.capture.shutter.CoverageRings
 import app.strata3d.capture.shutter.DeviceOrientation
@@ -56,7 +57,13 @@ import kotlinx.coroutines.withContext
 /** After a capture (or when a capture is opened from the library): what was captured, rename, export. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun CaptureSummaryScreen(viewModel: CaptureLibraryViewModel, captureId: String?, onDone: () -> Unit, onCheckBox: (String) -> Unit) {
+fun CaptureSummaryScreen(
+    viewModel: CaptureLibraryViewModel,
+    captureId: String?,
+    onDone: () -> Unit,
+    onCheckBox: (String) -> Unit,
+    onNewCapture: () -> Unit,
+) {
     val captures by viewModel.captures.collectAsState()
     val export by viewModel.export.collectAsState()
     val message by viewModel.messages.collectAsState()
@@ -66,24 +73,34 @@ fun CaptureSummaryScreen(viewModel: CaptureLibraryViewModel, captureId: String?,
     val snackbar = remember { SnackbarHostState() }
     var renaming by remember { mutableStateOf(false) }
     val exporter = rememberCaptureExporter(viewModel)
+    val openModel: (java.io.File) -> Unit = { model ->
+        context.startActivity(
+            android.content.Intent(context, app.strata3d.MainActivity::class.java)
+                .putExtra(app.strata3d.MainActivity.EXTRA_MODEL_PATH, model.path)
+                .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        )
+    }
 
     // Reconstruction status, read from the status file (written by the reconstruction process): every second while
     // building, otherwise every few seconds.
     var recon by remember { mutableStateOf<ReconStatus?>(null) }
     var reconAlive by remember { mutableStateOf(false) }
+    var publishedModel by remember(captureId) { mutableStateOf<java.io.File?>(null) }
     LaunchedEffect(captureId) {
         val id = captureId ?: return@LaunchedEffect
         while (true) {
-            val (s, alive) = withContext(Dispatchers.IO) { viewModel.reconStatus(id) to viewModel.reconServiceRunning() }
+            val (s, alive, model) = withContext(Dispatchers.IO) {
+                Triple(viewModel.reconStatus(id), viewModel.reconServiceRunning(), PublishedModel.current(viewModel.store.dirOf(id)))
+            }
             recon = s; reconAlive = alive
+            publishedModel = model
             kotlinx.coroutines.delay(if (s?.state == ReconStatus.State.RUNNING || alive) 1000 else 3000)
         }
     }
     // Android 13+: ask once for notification permission when building starts; building works either way.
     val prefs = remember { context.getSharedPreferences(CameraXCapture.PREFS, android.content.Context.MODE_PRIVATE) }
     var pendingBuild by remember { mutableStateOf<String?>(null) }
-    // "Review the box before building": off every time the summary opens (each object differs).
-    var review by remember(captureId) { mutableStateOf(false) }
+    var review by remember(captureId) { mutableStateOf(true) }
     val notificationPermission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
     ) { _ -> pendingBuild?.let { viewModel.startBuild(it, review) }; pendingBuild = null }
@@ -142,14 +159,16 @@ fun CaptureSummaryScreen(viewModel: CaptureLibraryViewModel, captureId: String?,
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Metric(stringResource(R.string.capture_summary_photos), m.frameCount.toString(), Modifier.weight(1f))
-                Metric(stringResource(R.string.capture_summary_covered), "${(m.coverage * 100).toInt()}%", Modifier.weight(1f))
+                if (!m.importedPhotos) {
+                    Metric(stringResource(R.string.capture_summary_covered), "${(m.coverage * 100).toInt()}%", Modifier.weight(1f))
+                }
                 Metric(stringResource(R.string.capture_summary_size), Formatter.formatShortFileSize(context, capture.sizeBytes), Modifier.weight(1f))
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 // Coverage rings from the phone orientation stored with each photo (version 2 captures). Version 1
                 // captures (ARCore) have none: only the stored percentage is shown.
                 val cells by produceState<List<List<Boolean>>?>(null, capture.id) {
-                    value = withContext(Dispatchers.IO) {
+                    value = if (m.importedPhotos) null else withContext(Dispatchers.IO) {
                         val rings = CoverageRings(CoverageRings.Settings(cells = CameraXCapture.CELLS))
                         val frames = viewModel.store.readFrames(capture.dir)
                         frames.forEach { f -> f.orientation?.let { o -> rings.add(DeviceOrientation.of(o.x, o.y, o.z, o.w)) } }
@@ -170,6 +189,7 @@ fun CaptureSummaryScreen(viewModel: CaptureLibraryViewModel, captureId: String?,
                 review = review,
                 onReviewChange = { review = it },
                 onBuild = { build(capture.id) },
+                onNewCapture = onNewCapture,
                 onCancel = {
                     if (recon?.state == ReconStatus.State.REVIEW) viewModel.abandonReview(capture.id) else viewModel.cancelBuild()
                 },
@@ -180,13 +200,15 @@ fun CaptureSummaryScreen(viewModel: CaptureLibraryViewModel, captureId: String?,
                 onExport = { exporting = true },
                 onOpen = {
                     val model = java.io.File(capture.dir, recon?.model ?: return@BuildModelCard)
-                    context.startActivity(
-                        android.content.Intent(context, app.strata3d.MainActivity::class.java)
-                            .putExtra(app.strata3d.MainActivity.EXTRA_MODEL_PATH, model.path)
-                            .addFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                    )
+                    openModel(model)
                 },
             )
+            val previous = publishedModel
+            if (previous != null && !reconAlive && recon?.state != ReconStatus.State.DONE && recon?.state != ReconStatus.State.REVIEW) {
+                OutlinedButton(onClick = { openModel(java.io.File(previous, PublishedModel.OUTPUT)) }) {
+                    Text(stringResource(R.string.recon_open_previous))
+                }
+            }
             export?.let { e ->
                 if (e.captureId == capture.id) {
                     Text(stringResource(R.string.capture_exporting, e.percent), style = MaterialTheme.typography.bodySmall)

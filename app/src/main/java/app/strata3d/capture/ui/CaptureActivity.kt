@@ -8,6 +8,8 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.StatFs
+import android.text.format.Formatter
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -19,12 +21,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -34,10 +41,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,8 +62,14 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.strata3d.R
 import app.strata3d.capture.CameraXCapture
+import app.strata3d.capture.recon.ReconPlan
+import app.strata3d.capture.recon.ReconRunner
+import app.strata3d.capture.ui.CaptureLibraryViewModel.PhotoImportState
 import app.strata3d.ui.theme.StrataTheme
 import app.strata3d.ui.theme.ThemePreferences
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
 
 /**
  * Guided capture: the captures library, the capture screen and the summary. A separate activity, so the camera is
@@ -75,7 +90,7 @@ class CaptureActivity : ComponentActivity() {
         // Opened with "Capture an object": go straight to a new capture, and closing it returns to the viewer.
         val startNew = savedInstanceState == null && intent.getBooleanExtra(EXTRA_START_NEW, false)
         val returnToViewer = intent.getBooleanExtra(EXTRA_START_NEW, false)
-        // From the "Check the box" notification: open that capture's summary.
+        // From the coverage review notification: open that capture's summary.
         val openCapture = if (savedInstanceState == null) intent.getStringExtra(app.strata3d.capture.recon.ReconService.EXTRA_OPEN_CAPTURE) else null
 
         setContent {
@@ -84,7 +99,21 @@ class CaptureActivity : ComponentActivity() {
                 mutableStateOf(if (startNew) Screen.PREFLIGHT else if (openCapture != null) Screen.SUMMARY else Screen.LIBRARY)
             }
             var summaryId by rememberSaveable { mutableStateOf(openCapture) }
+            var supplementalTarget by rememberSaveable { mutableStateOf<String?>(null) }
             var shutterSettings by remember { mutableStateOf(false) }
+            val photoImport by library.photoImport.collectAsState()
+            val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), library::importPhotos)
+            val additionalPhotoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+                summaryId?.let { library.addPhotos(uris, it) }
+            }
+            LaunchedEffect(photoImport) {
+                val ready = photoImport as? PhotoImportState.Ready ?: return@LaunchedEffect
+                summaryId = ready.captureId
+                screen = Screen.SUMMARY
+                library.dismissPhotoImportResult()
+                if (ready.appended) library.startBuild(ready.captureId, review = true)
+            }
+
 
             // Light status-bar icons over the camera; theme-matching elsewhere.
             DisposableEffect(screen, darkTheme) {
@@ -105,16 +134,33 @@ class CaptureActivity : ComponentActivity() {
                     )
                     Screen.PREFLIGHT -> Preflight(
                         onReady = { screen = Screen.CAPTURE },
-                        onBack = { if (returnToViewer) finish() else screen = Screen.LIBRARY },
+                        onImportPhotos = if (supplementalTarget == null) {
+                            { photoPicker.launch(arrayOf("image/jpeg")) }
+                        } else null,
+                        onBack = {
+                            if (supplementalTarget != null) {
+                                supplementalTarget = null
+                                screen = Screen.COVERAGE
+                            } else if (returnToViewer) finish() else screen = Screen.LIBRARY
+                        },
                     )
                     Screen.CAPTURE -> CaptureScreen(
                         store = library.store,
+                        supplemental = supplementalTarget != null,
                         onFinished = { savedId ->
-                            library.refresh()
-                            when {
-                                savedId != null -> { summaryId = savedId; screen = Screen.SUMMARY }
-                                returnToViewer -> finish()
-                                else -> screen = Screen.LIBRARY
+                            val target = supplementalTarget
+                            supplementalTarget = null
+                            if (target != null) {
+                                summaryId = target
+                                screen = Screen.COVERAGE
+                                if (savedId != null) library.addCameraPhotos(savedId, target)
+                            } else {
+                                library.refresh()
+                                when {
+                                    savedId != null -> { summaryId = savedId; screen = Screen.SUMMARY }
+                                    returnToViewer -> finish()
+                                    else -> screen = Screen.LIBRARY
+                                }
                             }
                         },
                     )
@@ -122,19 +168,58 @@ class CaptureActivity : ComponentActivity() {
                         viewModel = library,
                         captureId = summaryId,
                         onDone = { screen = Screen.LIBRARY },
-                        onCheckBox = { id -> summaryId = id; screen = Screen.REVIEW },
+                        onCheckBox = { id -> summaryId = id; screen = Screen.COVERAGE },
+                        onNewCapture = { screen = Screen.PREFLIGHT },
                     )
+                    Screen.COVERAGE -> {
+                        val id = summaryId
+                        if (id == null) { screen = Screen.LIBRARY } else {
+                            ScanCoverageScreen(
+                                captureDir = library.store.dirOf(id),
+                                sceneDir = library.reviewScene(id),
+                                onBack = { screen = Screen.SUMMARY },
+                                onAddPhotos = { additionalPhotoPicker.launch(arrayOf("image/jpeg")) },
+                                onTakePhotos = { supplementalTarget = id; screen = Screen.PREFLIGHT },
+                                onCheckBox = { screen = Screen.REVIEW },
+                                onBuild = { useMasks -> library.resumeBuild(id, useMasks); screen = Screen.SUMMARY },
+                            )
+                        }
+                    }
                     Screen.REVIEW -> {
                         val id = summaryId
                         if (id == null) { screen = Screen.LIBRARY } else {
                             BoxReviewScreen(
                                 captureDir = library.store.dirOf(id),
                                 sceneDir = library.reviewScene(id),
-                                onBuild = { library.resumeBuild(id); screen = Screen.SUMMARY },
-                                onBack = { screen = Screen.SUMMARY },
+                                onBuild = { screen = Screen.COVERAGE },
+                                onBack = { screen = Screen.COVERAGE },
                             )
                         }
                     }
+                }
+
+                when (val result = photoImport) {
+                    PhotoImportState.Saving -> AlertDialog(
+                        onDismissRequest = {},
+                        title = { Text(stringResource(R.string.scan_importing)) },
+                        text = { CircularProgressIndicator() },
+                        confirmButton = {
+                            TextButton(onClick = library::cancelPhotoImport) { Text(stringResource(R.string.cancel)) }
+                        },
+                    )
+                    is PhotoImportState.Failed -> AlertDialog(
+                        onDismissRequest = library::dismissPhotoImportResult,
+                        title = { Text(stringResource(R.string.scan_import_error_title)) },
+                        text = {
+                            Text(if (result.message == R.string.scan_import_too_few) {
+                                stringResource(result.message, ReconRunner.MIN_PHOTOS)
+                            } else stringResource(result.message))
+                        },
+                        confirmButton = {
+                            TextButton(onClick = library::dismissPhotoImportResult) { Text(stringResource(R.string.close)) }
+                        },
+                    )
+                    else -> Unit
                 }
 
                 if (shutterSettings) {
@@ -152,7 +237,7 @@ class CaptureActivity : ComponentActivity() {
         }
     }
 
-    enum class Screen { LIBRARY, PREFLIGHT, CAPTURE, SUMMARY, REVIEW }
+    enum class Screen { LIBRARY, PREFLIGHT, CAPTURE, SUMMARY, COVERAGE, REVIEW }
 
     companion object {
         /** Boolean extra: start a new capture immediately instead of showing the library. */
@@ -160,51 +245,88 @@ class CaptureActivity : ComponentActivity() {
     }
 }
 
-/** Asks for the camera permission before the capture screen opens. */
+/** Checks that the phone can complete a scan before requesting access to the camera. */
 @Composable
-private fun Preflight(onReady: () -> Unit, onBack: () -> Unit) {
+private fun Preflight(onReady: () -> Unit, onImportPhotos: (() -> Unit)?, onBack: () -> Unit) {
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
-    var denied by remember { mutableStateOf(false) }
+    var denied by rememberSaveable { mutableStateOf(false) }
+    var requested by rememberSaveable { mutableStateOf(false) }
+    var check by remember { mutableStateOf(0) }
+    val minimumBytes = ReconPlan.storageNeededBytes(50)
+    val preflight by produceState<Int?>(null, check) {
+        value = null
+        value = withContext(Dispatchers.IO) {
+            val engine = File(context.applicationInfo.nativeLibraryDir, ReconPlan.library("makescene"))
+            when {
+                !engine.isFile || !engine.canExecute() -> R.string.scan_unsupported
+                !context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA) -> R.string.scan_no_camera
+                else -> runCatching {
+                    if (StatFs(context.filesDir.path).availableBytes < minimumBytes) R.string.scan_storage else 0
+                }.getOrDefault(R.string.scan_storage_unavailable)
+            }
+        }
+    }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
         granted = ok
         denied = !ok
+        requested = ok
     }
-    // Re-check the permission when returning from system settings.
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
-        val obs = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
                 granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                check++
             }
         }
-        lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs) }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
     BackHandler(onBack = onBack)
-    LaunchedEffect(granted) {
-        if (granted) onReady() else if (!denied) launcher.launch(Manifest.permission.CAMERA)
+    LaunchedEffect(granted, requested, preflight) {
+        if (granted && requested && preflight == 0) onReady()
     }
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
-            Modifier.fillMaxSize().padding(32.dp),
+            Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (!denied) {
-                CircularProgressIndicator()
-            } else {
-                Text(stringResource(R.string.capture_permission_title), style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
-                Text(stringResource(R.string.capture_permission_body), textAlign = TextAlign.Center)
-                Button(onClick = { denied = false; launcher.launch(Manifest.permission.CAMERA) }) { Text(stringResource(R.string.capture_permission_allow)) }
-                TextButton(onClick = {
-                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-                }) { Text(stringResource(R.string.capture_permission_settings)) }
-                TextButton(onClick = onBack) { Text(stringResource(R.string.capture_back)) }
+            Text(stringResource(R.string.scan_guide_title), style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Text(stringResource(R.string.scan_guide_object), textAlign = TextAlign.Center)
+            Text(stringResource(R.string.scan_guide_motion), textAlign = TextAlign.Center)
+            when (val result = preflight) {
+                null -> CircularProgressIndicator()
+                0 -> {
+                    if (denied && !granted) {
+                        Text(stringResource(R.string.capture_permission_body), textAlign = TextAlign.Center)
+                        TextButton(onClick = {
+                            requested = true
+                            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
+                        }) { Text(stringResource(R.string.capture_permission_settings)) }
+                    }
+                    Button(onClick = {
+                        if (granted) onReady() else launcher.launch(Manifest.permission.CAMERA)
+                    }) { Text(stringResource(R.string.scan_open_camera)) }
+                }
+                else -> {
+                    val message = if (result == R.string.scan_storage) {
+                        stringResource(result, Formatter.formatShortFileSize(context, minimumBytes))
+                    } else stringResource(result)
+                    Text(message, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                    if (result == R.string.scan_storage || result == R.string.scan_storage_unavailable) {
+                        Button(onClick = { check++ }) { Text(stringResource(R.string.scan_check_again)) }
+                    }
+                }
             }
+            if (onImportPhotos != null && preflight != null && preflight != R.string.scan_unsupported) {
+                TextButton(onClick = onImportPhotos) { Text(stringResource(R.string.scan_import_photos)) }
+            }
+            TextButton(onClick = onBack) { Text(stringResource(R.string.capture_back)) }
         }
     }
 }

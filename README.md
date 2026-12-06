@@ -1,3 +1,14 @@
+# Object Scanner
+
+Object Scanner is an Android app that builds textured 3D models from photos on the device. This repository contains the corresponding source for the CafeBazaar build `0.2.0` (`app.objectscanner`, version code `2`). On-device reconstruction requires ARM64. The app can import and export GLB models.
+
+- [Build instructions](BUILDING.md)
+- [Sample scans](scan-examples/README.md)
+- [Privacy policy in Persian](docs/privacy-fa.txt)
+- [License](LICENSE) and [third-party notices](NOTICE)
+
+Object Scanner is based on Strata:3D. The original project information and its version history follow.
+
 <p align="center">
   <img src="branding/strata3d-logo.png" alt="Strata:3D logo" width="140">
 </p>

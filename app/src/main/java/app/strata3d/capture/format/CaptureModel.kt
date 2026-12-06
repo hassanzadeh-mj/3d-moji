@@ -204,6 +204,7 @@ data class CaptureManifest(
     val version: Int = FORMAT_VERSION,
     /** Version 2: the user's tap on the object before the first photo. */
     val objectTap: ObjectTap? = null,
+    val importedPhotos: Boolean = false,
 ) {
     companion object {
         const val FORMAT = "strata3d-capture"

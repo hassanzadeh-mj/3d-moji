@@ -17,11 +17,11 @@ android {
     compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
-        applicationId = "app.strata3d"
+        applicationId = "app.objectscanner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 2
+        versionName = "0.2.0"
     }
 
     signingConfigs {
@@ -69,7 +69,18 @@ android {
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/reconJniLibs").get().asFile)
     // The app's own licence (AGPL-3.0), shown in Settings > License; copied from the repository root, never duplicated.
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets").get().asFile)
-    packaging { jniLibs { useLegacyPackaging = true } }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            // Reconstruction is ARM64; include the matching segmentation runtime.
+            excludes += listOf(
+                "lib/armeabi-v7a/libmediapipe_tasks_jni.so",
+                "lib/x86/libmediapipe_tasks_jni.so",
+                "lib/x86_64/libmediapipe_tasks_jni.so",
+            )
+        }
+    }
+    androidResources.noCompress += "task"
 }
 
 /** The reconstruction tools, as built by tools/recon/build.sh and tools/recon/openmvs/build_openmvs.sh (arm64 only). */
@@ -135,6 +146,8 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.androidx.exifinterface)
+
+    implementation("com.google.mediapipe:tasks-vision:1.2.3")
 
     testImplementation(libs.junit)
 }

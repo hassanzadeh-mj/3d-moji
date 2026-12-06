@@ -383,7 +383,7 @@ adds OpenMVS's `InterfaceCOLMAP`, `DensifyPointCloud` and `ReconstructMesh`, pac
 | Stage | Tool | Notes |
 |---|---|---|
 | Preparing photos | makescene | Imports at about 3 MP |
-| Placing the photos | sfmrecon | Exhaustive matching; 3 MP features only if they fit the free memory measured now (200 MB + 17 MB/photo, 700 MB left), else 0.8 MP; the 600 MB guard retries at standard if needed. Under 60 % placed: re-solve from the saved matching, first single-threaded (deterministic), then up to 3 more times; under 30 % (or 10 photos): stop with `too_few_photos_placed` |
+| Placing the photos | sfmrecon | Exhaustive matching; 3 MP features only if they fit the free memory measured now (200 MB + 17 MB/photo, 700 MB left), else 0.8 MP; the 600 MB guard retries at standard if needed. Below 60 % placed or the minimum needed to build (whichever is greater): re-solve from the saved matching, first single-threaded (deterministic), then up to 3 more times; under 30 % (or 10 photos): for a small batch of small JPEGs, retry at 2× sampling using a separate scene, otherwise stop with `too_few_photos_placed` |
 | Finding the object | objbox | Gravity + surface + tap; rotates the scene upright. Exit 2 = no object, exit 3 = tap outside |
 | Measuring depth | omvs_import, omvs_densify | `ColmapExport` writes the placed views and SfM points as a COLMAP model with `images/` links to the undistorted photos, and the box as OpenMVS's region of interest. OpenMVS runs in the working folder (it resolves image paths against it): photos scaled down 4×, never below 500 px on the short side; depth maps fused into a dense cloud inside the box |
 | Building the point cloud | (check) | The dense cloud must hold at least 1,000 points |
@@ -391,18 +391,26 @@ adds OpenMVS's `InterfaceCOLMAP`, `DensifyPointCloud` and `ReconstructMesh`, pac
 | Removing the surface underneath | groundcut | Only when a surface was found: low, up-facing faces below 2 % of the camera distance |
 | Cleaning up / Adding colour | meshclean: removes only stray pieces under 2 % of the vertices (`-t0`, no confidence values; `-n`, no thin-triangle collapsing), then texrecon | The model is written to `<capture>/model.tmp` and renamed to `model/` only when complete |
 
-**Box review.** With "Review the box before building" on, `ReconRunner` stops after `objbox` with state `review`,
+**Coverage and object mask review.** With "Review coverage before building" on (the default), `ReconRunner` prepares the object masks after `objbox`, then stops with state `review`,
 keeping the scene, and the service exits: nothing runs while the user decides. A notification opens the capture.
-- The review screen (`BoxReviewScreen`, geometry in the pure `BoxReview`) draws the box on the scene's
+- `ScanCoverageScreen` shows a rotatable sparse-point preview and sorts photos by whether they were registered.
+  Direction rings are shown when the scene has a reliable upright alignment. Additional JPEGs or a supplemental camera
+  batch are saved to the same capture, which restarts camera analysis.
+- `ObjectMasks` uses the packaged MediaPipe MagicTouch model on device. The reconstructed box centre is projected into
+  each placed camera to seed the mask. Masks use the same dimensions and filenames as the undistorted inputs to OpenMVS.
+  Tap a placed photo to inspect or correct the mask with foreground and background points. The original JPEGs stay intact.
+- **Build isolated object** requires one mask per placed camera and passes the masks to OpenMVS before it computes depth.
+  **Build without object masks** runs the same reconstruction using the full images. Skipping review also uses full images.
+- **Adjust object box** opens `BoxReviewScreen` when the scene has an aligned box. It draws the box on the scene's
   `undistorted.png` photos. These are the ones whose MVE cameras are exact pinhole models, in the aligned Z-up frame.
 - It uses three photos picked about 120 degrees apart around the box axis, each rotated upright by the frame's
   `rotationDegrees`.
 - Dragging a handle changes the top, the bottom or the radius by the least-squares match between the finger's motion
   and the handle's on-screen motion for that parameter.
-- **Build model** writes the box atomically to `scene/objbox.txt` and starts the service in resume mode, which
-  continues from the depth stage. `objbox_auto.txt` keeps the app's box for **Reset**.
+- **Apply bounds** writes the box atomically to `scene/objbox.txt` and returns to the coverage and mask review.
+  `objbox_auto.txt` keeps the app's box for **Reset**.
 - **Cancel** while paused marks the build cancelled and deletes the scene from the app's own process.
-- Only an `objbox` v2 box (upright, centred) can be reviewed. A legacy box builds without pausing.
+- Legacy boxes also pause for coverage review. The box controls and direction rings require an upright, centred box.
 
 **Real size.** Photos alone don't give a model a real size. The user can give one measurement, the object's height or
 its width, in cm or in: from the **Real size** row of the box review, or from the Model ready card (**Add size** /

@@ -11,9 +11,15 @@ import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.strata3d.R
+import app.strata3d.capture.PhotoImport
 import app.strata3d.capture.format.CaptureExport
 import app.strata3d.capture.format.CaptureStore
 import app.strata3d.capture.format.StoredCapture
+import app.strata3d.capture.recon.ReconRunner
+import app.strata3d.capture.recon.ReconService
+import app.strata3d.capture.recon.ReconStatus
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +49,76 @@ class CaptureLibraryViewModel(app: Application) : AndroidViewModel(app) {
     val messages: StateFlow<Int?> = _messages.asStateFlow()
     fun messageShown() { _messages.value = null }
 
+    internal sealed interface PhotoImportState {
+        data object Idle : PhotoImportState
+        data object Saving : PhotoImportState
+        data class Ready(val captureId: String, val appended: Boolean) : PhotoImportState
+        data class Failed(val message: Int) : PhotoImportState
+    }
+
+    private val _photoImport = MutableStateFlow<PhotoImportState>(PhotoImportState.Idle)
+    internal val photoImport = _photoImport.asStateFlow()
+    private var photoImportJob: Job? = null
+
+    internal fun importPhotos(uris: List<Uri>) = importPhotos(uris, targetId = null)
+
+    internal fun addPhotos(uris: List<Uri>, targetId: String) = importPhotos(uris, targetId)
+
+    internal fun addCameraPhotos(sourceId: String, targetId: String) =
+        importPhotos(emptyList(), targetId, cameraSourceId = sourceId)
+
+    private fun importPhotos(uris: List<Uri>, targetId: String?, cameraSourceId: String? = null) {
+        if ((uris.isEmpty() && cameraSourceId == null) || photoImportJob?.isCompleted == false) return
+        _photoImport.value = PhotoImportState.Saving
+        photoImportJob = viewModelScope.launch {
+            try {
+                val id = withContext(Dispatchers.IO) {
+                    if (targetId == null) {
+                        PhotoImport.save(getApplication(), store, uris)
+                    } else {
+                        if (reconServiceRunning()) {
+                            throw PhotoImport.Rejected(PhotoImport.Reason.BUSY)
+                        }
+                        val selected = if (cameraSourceId == null) uris else {
+                            val original = store.dirOf(cameraSourceId)
+                            store.readFrames(original).map { Uri.fromFile(File(original, it.image)) }
+                        }
+                        PhotoImport.append(getApplication(), store, targetId, selected)
+                        runCatching {
+                            val work = ReconService.workRoot(getApplication())
+                            ReconRunner.abandonReview(work, targetId)
+                            ReconService.dismissReviewNotification(getApplication())
+                        }.onFailure { android.util.Log.w("PhotoImport", "could not discard the previous analysis", it) }
+                        cameraSourceId?.let { store.delete(store.dirOf(it)) }
+                        targetId
+                    }
+                }
+                _captures.value = withContext(Dispatchers.IO) { store.list() }
+                _photoImport.value = PhotoImportState.Ready(id, appended = targetId != null)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (rejected: PhotoImport.Rejected) {
+                val message = when (rejected.reason) {
+                    PhotoImport.Reason.TOO_FEW -> R.string.scan_import_too_few
+                    PhotoImport.Reason.NO_NEW_PHOTOS -> R.string.recon_coverage_no_new
+                    PhotoImport.Reason.LOW_STORAGE -> R.string.recon_err_storage
+                    PhotoImport.Reason.UNSUPPORTED -> R.string.scan_unsupported
+                    PhotoImport.Reason.BUSY -> R.string.recon_coverage_busy
+                }
+                _photoImport.value = PhotoImportState.Failed(message)
+            } catch (error: Exception) {
+                android.util.Log.e("PhotoImport", "could not import photos", error)
+                _photoImport.value = PhotoImportState.Failed(R.string.scan_import_failed)
+            } finally {
+                if (_photoImport.value == PhotoImportState.Saving) _photoImport.value = PhotoImportState.Idle
+            }
+        }
+    }
+
+    internal fun cancelPhotoImport() { photoImportJob?.cancel() }
+
+    internal fun dismissPhotoImportResult() { _photoImport.value = PhotoImportState.Idle }
+
     private val thumbnails = HashMap<String, Bitmap?>()
     private var exportJob: Job? = null
 
@@ -58,8 +134,14 @@ class CaptureLibraryViewModel(app: Application) : AndroidViewModel(app) {
     // ---- on-device reconstruction (ReconService, own process) ----
 
     /** The capture's last reconstruction status, or null if it was never built. Blocking: call off the main thread. */
-    fun reconStatus(id: String): app.strata3d.capture.recon.ReconStatus? =
-        app.strata3d.capture.recon.ReconRunner.readStatus(app.strata3d.capture.recon.ReconService.workRoot(getApplication()), id)
+    fun reconStatus(id: String): ReconStatus? {
+        val work = ReconService.workRoot(getApplication())
+        val status = ReconRunner.readStatus(work, id) ?: return null
+        if (status.state == ReconStatus.State.REVIEW &&
+            !ReconRunner.isReviewCurrent(status, store.dirOf(id), ReconRunner.sceneDir(work, id))
+        ) return status.copy(state = ReconStatus.State.CANCELLED)
+        return status
+    }
 
     /**
      * True while the reconstruction service runs (a status that says "running" without it was interrupted). Not the
@@ -75,7 +157,8 @@ class CaptureLibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun startBuild(id: String, review: Boolean = false) = app.strata3d.capture.recon.ReconService.start(getApplication(), id, review)
 
     /** Continues a build paused for review, with the box saved by the review screen. */
-    fun resumeBuild(id: String) = app.strata3d.capture.recon.ReconService.resume(getApplication(), id)
+    fun resumeBuild(id: String, useObjectMasks: Boolean) =
+        app.strata3d.capture.recon.ReconService.resume(getApplication(), id, useObjectMasks = useObjectMasks)
 
     /** Ends a build paused for review without building (deletes the kept scene). */
     fun abandonReview(id: String) {

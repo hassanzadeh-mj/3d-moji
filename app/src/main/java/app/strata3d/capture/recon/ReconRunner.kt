@@ -1,5 +1,7 @@
 package app.strata3d.capture.recon
 
+import android.content.Context
+import android.graphics.BitmapFactory
 import android.os.Process
 import android.os.StatFs
 import android.util.Log
@@ -32,12 +34,16 @@ class ReconRunner(
     private val workRoot: File,
     private val nativeLibDir: File,
     private val cpuCores: Int = Runtime.getRuntime().availableProcessors(),
+    private val testMaskDirectory: File? = null,
+    private val maskContext: Context? = null,
+    private val useObjectMasks: Boolean = false,
 ) {
     private val captureId = captureDir.name
     val workDir = File(workRoot, captureId)
     private val scene = File(workDir, "scene")
     private val logs = File(workDir, "logs")
     private val statusFile = File(workDir, STATUS)
+    private val stagedModel = File(captureDir, "$MODEL_DIR.tmp")
     private val startedAt = System.currentTimeMillis()
 
     @Volatile private var cancelled = false
@@ -52,7 +58,7 @@ class ReconRunner(
     /**
      * Runs the pipeline; returns the final status (also written to status.json).
      *
-     * - [review]: stop after the object box with [State.REVIEW], keeping the scene, so the user can check the box.
+     * - [review]: stop after the object box with [State.REVIEW], keeping the scene for coverage and box review.
      * - [resume]: continue a reviewed build from the depth stage, with the box in `scene/objbox.txt` (as the review
      *   screen saved it).
      */
@@ -60,8 +66,8 @@ class ReconRunner(
         Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)   // children inherit it
         if (resume) {
             val prev = readStatus(workRoot, captureId)
-            if (prev?.state != State.REVIEW || !File(scene, "objbox.txt").isFile) {
-                status = status.copy(state = State.FAILED, error = Error.INTERRUPTED, detail = "nothing to resume")
+            if (prev?.state != State.REVIEW || !isReviewCurrent(prev, captureDir, scene)) {
+                status = status.copy(state = State.FAILED, error = Error.INTERRUPTED, detail = "no current camera analysis to resume")
                 publish(status, onProgress)
                 return status
             }
@@ -73,12 +79,17 @@ class ReconRunner(
         }
         logs.mkdirs()
         val final = try {
+            if (stagedModel.exists() && !stagedModel.deleteRecursively()) {
+                throw Stop(Error.TOOL_FAILED, "could not clear abandoned model files")
+            }
             if (resume) dense(onProgress) else pipeline(review, onProgress)
         } catch (e: Stop) {
             status.copy(state = if (e.error == null) State.CANCELLED else State.FAILED, error = e.error, detail = e.detail)
         } catch (e: Exception) {
             Log.e(TAG, "reconstruction", e)
             status.copy(state = State.FAILED, error = Error.TOOL_FAILED, detail = e.javaClass.simpleName + ": " + e.message)
+        } finally {
+            stagedModel.deleteRecursively()
         }
         publish(final.copy(updatedAt = System.currentTimeMillis()), onProgress)
         if (final.state == State.REVIEW) return status       // the scene is needed to continue
@@ -90,7 +101,7 @@ class ReconRunner(
 
     private fun pipeline(review: Boolean, onProgress: (ReconStatus) -> Unit): ReconStatus {
         val images = File(captureDir, CaptureStore.IMAGES)
-        val photos = images.listFiles { f -> f.name.endsWith(".jpg") }?.size ?: 0
+        val photos = images.listFiles { f -> f.isFile && f.extension == "jpg" }?.size ?: 0
         if (photos < MIN_PHOTOS) throw Stop(Error.TOO_FEW_PHOTOS_PLACED, "$photos photos; at least $MIN_PHOTOS needed")
         ReconPlan.Stage.entries.forEach { stage -> requireTool(stage) }
         val free = try { StatFs(workRoot.apply { mkdirs() }.path).availableBytes } catch (e: Exception) { 0L }
@@ -103,6 +114,11 @@ class ReconRunner(
         // 1. Import
         stage(Stage.IMPORT, onProgress)
         exec("makescene", ReconPlan.Args.import(images.path, scene.path), Stage.IMPORT, threads = 1)
+        val views = File(scene, "views").listFiles { f -> f.isDirectory }?.size ?: 0
+        if (views < MIN_PHOTOS) {
+            status = status.copy(photos = views)
+            throw Stop(Error.TOO_FEW_PHOTOS_PLACED, "$views readable photos; at least $MIN_PHOTOS needed")
+        }
 
         // 2. Cameras (SfM), setting from the memory free now
         val settings = ReconPlan.choose(photos, memAvailableMb(), cpuCores)
@@ -117,7 +133,6 @@ class ReconRunner(
             publish(status, onProgress)
             sfmOk = exec("sfmrecon", ReconPlan.Args.sfm(scene.path, ReconPlan.SfmSetting.STANDARD), Stage.CAMERAS, settings.threads)
         }
-        val views = File(scene, "views").listFiles { f -> f.isDirectory }?.size ?: 0
         var placed = registeredViews()
         // MVE searches for the initial photo pair in parallel and takes whichever thread finds one first, so the pair
         // varies between runs, and a poor pair collapses the solution. On the A17 bottle, 3 of 6 four-thread runs
@@ -143,7 +158,14 @@ class ReconRunner(
             exec("sfmrecon", ReconPlan.Args.sfm(scene.path, settings.sfm), Stage.CAMERAS, threads = 1)
             placed = registeredViews()
         }
-        Log.i(TAG, "SfM placed $placed of $views photos after $attempt attempt(s) (${settings.reason})")
+        if (placed < ReconPlan.minPlacement(views)) {
+            retrySmallPhotos(images, photos, views)?.let { recovered ->
+                placed = recovered
+                attempt++
+                status = status.copy(sfmSetting = status.sfmSetting + "; recovered using 2× JPEG sampling")
+            }
+        }
+        Log.i(TAG, "SfM placed $placed of $views photos after $attempt attempt(s) (${status.sfmSetting})")
         status = status.copy(photos = views, placed = placed)
         if (placed < ReconPlan.minPlacement(views)) {
             throw Stop(Error.TOO_FEW_PHOTOS_PLACED, "$placed of $views photos placed after $attempt attempts")
@@ -164,13 +186,38 @@ class ReconRunner(
         File(scene, "objbox_report.txt").copyTo(File(logs, "objbox_report.txt"), overwrite = true)
         File(scene, "objbox.txt").copyTo(File(scene, AUTO_BOX), overwrite = true)   // for Reset on the review screen
         if (review) {
-            // Only a box objbox v2 wrote (upright, centred) can be reviewed; a legacy box continues without review.
-            if (BoxReview.ObjectBox.parse(File(scene, "objbox.txt").readText()) != null) {
-                return status.copy(state = State.REVIEW, stage = Stage.BOX)
-            }
-            Log.w(TAG, "legacy box: review skipped")
+            maskContext?.let { prepareObjectMasks(it, box = File(scene, "objbox.txt").readText(), onProgress) }
+            File(scene, REVIEW_INPUT_COUNT).writeText(photos.toString())
+            return status.copy(state = State.REVIEW, stage = Stage.BOX)
         }
         return dense(onProgress)
+    }
+
+    private fun prepareObjectMasks(context: Context, box: String, onProgress: (ReconStatus) -> Unit) {
+        stage(Stage.MASKS, onProgress)
+        val folder = ObjectMasks.directory(scene)
+        if (!folder.mkdirs()) return
+        try {
+            val views = ObjectMasks.views(scene)
+            if (memAvailableMb() < ReconPlan.HARD_GUARD_MB) return
+            ObjectMasks.open(context).use { segmenter ->
+                for ((index, view) in views.withIndex()) {
+                    if (cancelled) throw Stop(null, null)
+                    if (memAvailableMb() < ReconPlan.HARD_GUARD_MB) return
+                    publish(status.copy(step = index + 1, steps = views.size), onProgress)
+                    ObjectMasks.seed(view.camera, box)?.let { ObjectMasks.write(segmenter, view, listOf(it)) }
+                }
+            }
+        } catch (e: Stop) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Object masks unavailable for remaining photos", e)
+        } catch (e: LinkageError) {
+            Log.w(TAG, "Object segmentation could not load", e)
+        } finally {
+            status = status.copy(step = 0, steps = 0)
+        }
+        if (cancelled) throw Stop(null, null)
     }
 
     /** Depth maps to the textured model, with the box in scene/objbox.txt. */
@@ -187,8 +234,17 @@ class ReconRunner(
         val model = ColmapExport.write(scene, workDir)
         Log.i(TAG, "OpenMVS input: ${model.pointCount} SfM points")
         File(workDir, "roi.txt").writeText(ReconPlan.roiFile(box))
+        val maskDirectory = testMaskDirectory ?: ObjectMasks.directory(scene).takeIf { useObjectMasks }
+        testMaskDirectory?.let(::validateTestMasks)
+        if (useObjectMasks) {
+            val images = File(workDir, "images").listFiles { file -> file.extension == "png" }.orEmpty()
+            if (images.isEmpty() || images.any { image ->
+                    val mask = File(requireNotNull(maskDirectory), "${image.nameWithoutExtension}.mask.png")
+                    !mask.isFile || ColmapExport.pngSize(mask) != ColmapExport.pngSize(image)
+                }) throw Stop(Error.TOOL_FAILED, "missing or incorrectly sized foreground masks")
+        }
         exec("omvs_import", ReconPlan.Args.omvsImport(settings.threads), Stage.DEPTH, settings.threads)
-        exec("omvs_densify", ReconPlan.Args.omvsDensify(settings.threads), Stage.DEPTH, settings.threads)
+        exec("omvs_densify", ReconPlan.Args.omvsDensify(settings.threads, maskDirectory?.path), Stage.DEPTH, settings.threads)
 
         // 5. The dense cloud must hold enough points to build a surface from.
         stage(Stage.POINTS, onProgress)
@@ -215,9 +271,8 @@ class ReconRunner(
         val meshVertices = ReconPlan.plyVertexCount(plyHeader(mesh)) ?: throw Stop(Error.TOOL_FAILED, "unreadable surface ${mesh.name}")
         exec("meshclean", ReconPlan.Args.clean(mesh.path, clean.path, ReconPlan.minComponentVertices(meshVertices)), Stage.CLEAN, settings.threads)
         stage(Stage.TEXTURE, onProgress)
-        val modelDir = File(captureDir, MODEL_DIR)
-        val tmpModel = File(captureDir, "$MODEL_DIR.tmp")
-        tmpModel.deleteRecursively(); tmpModel.mkdirs()
+        val tmpModel = stagedModel
+        if (!tmpModel.mkdir()) throw Stop(Error.TOOL_FAILED, "could not create the model staging folder")
         exec("texrecon", ReconPlan.Args.texture(scene.path, clean.path, File(tmpModel, "model").path), Stage.TEXTURE, settings.threads)
         if (!File(tmpModel, "model.obj").isFile) throw Stop(Error.TOOL_FAILED, "texrecon wrote no model")
         // texrecon's intermediate files (data costs, labeling, settings): not part of the model, about 8 MB.
@@ -235,11 +290,58 @@ class ReconRunner(
         } catch (e: Throwable) {
             Log.e(TAG, "preview", e)
         }
-        // Replace any earlier model only once the new one is complete.
-        modelDir.deleteRecursively()
-        if (!tmpModel.renameTo(modelDir)) throw Stop(Error.TOOL_FAILED, "could not move the model into the capture")
-        val vertices = File(modelDir, "model.obj").useLines { l -> l.count { it.startsWith("v ") } }
+        var vertices = 0
+        var hasFaces = false
+        File(tmpModel, PublishedModel.OUTPUT).forEachLine { line ->
+            if (line.startsWith("v ")) vertices++
+            if (line.startsWith("f ")) hasFaces = true
+        }
+        val hasTexture = ModelExport.files(tmpModel).any {
+            it.extension.equals("png", ignoreCase = true) && it.length() > 0
+        }
+        if (vertices == 0 || !hasFaces || !hasTexture) {
+            throw Stop(Error.TOOL_FAILED, "the model has no surface or color texture")
+        }
+        if (cancelled) throw Stop(null, null)
+        PublishedModel.replace(captureDir, tmpModel)
         return status.copy(state = State.DONE, stage = null, model = "$MODEL_DIR/model.obj", vertices = vertices)
+    }
+
+    /** Checks manual masks against the exact undistorted images passed to OpenMVS. */
+    private fun validateTestMasks(directory: File) {
+        val images = File(workDir, "images").listFiles { file -> file.extension == "png" }.orEmpty()
+        if (images.isEmpty()) throw Stop(Error.TOOL_FAILED, "no undistorted images to mask")
+        for (image in images) {
+            if (cancelled) throw Stop(null, null)
+            val mask = File(directory, "${image.nameWithoutExtension}.mask.png")
+            val size = ColmapExport.pngSize(image)
+            if (size == null || !mask.isFile || ColmapExport.pngSize(mask) != size) {
+                throw Stop(Error.TOOL_FAILED, "missing or incorrectly sized mask: ${mask.name}")
+            }
+            val options = BitmapFactory.Options()
+            val bitmap = BitmapFactory.decodeFile(mask.path, options)
+                ?: throw Stop(Error.TOOL_FAILED, "unreadable PNG mask: ${mask.name}")
+            try {
+                if (options.outMimeType != "image/png" || bitmap.width != size.first || bitmap.height != size.second) {
+                    throw Stop(Error.TOOL_FAILED, "mask must be a PNG the same size as the image: ${mask.name}")
+                }
+                val row = IntArray(bitmap.width)
+                var hasForeground = false
+                for (y in 0 until bitmap.height) {
+                    if (cancelled) throw Stop(null, null)
+                    bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
+                    for (pixel in row) {
+                        if (pixel == -1) hasForeground = true
+                        else if (pixel != 0xff000000.toInt()) {
+                            throw Stop(Error.TOOL_FAILED, "mask must contain opaque black and white pixels: ${mask.name}")
+                        }
+                    }
+                }
+                if (!hasForeground) throw Stop(Error.TOOL_FAILED, "mask has no foreground: ${mask.name}")
+            } finally {
+                bitmap.recycle()
+            }
+        }
     }
 
     // ---- helpers ----
@@ -270,6 +372,7 @@ class ReconRunner(
     private fun requireTool(stage: Stage) {
         val tool = when (stage) {
             Stage.IMPORT -> "makescene"; Stage.CAMERAS -> "sfmrecon"; Stage.BOX -> "objbox"; Stage.DEPTH -> "omvs_densify"
+            Stage.MASKS -> return
             Stage.POINTS -> "omvs_import"; Stage.SURFACE -> "omvs_mesh"; Stage.GROUND -> "groundcut"
             Stage.CLEAN -> "meshclean"; Stage.TEXTURE -> "texrecon"
         }
@@ -317,10 +420,54 @@ class ReconRunner(
     }
 
     /** Number of views SfM placed (non-zero focal length in meta.ini). */
-    private fun registeredViews(): Int =
-        File(scene, "views").listFiles { f -> f.isDirectory }.orEmpty().count { v ->
-            File(v, "meta.ini").takeIf { it.isFile }?.readLines()
-                ?.firstOrNull { it.startsWith("focal_length") }?.substringAfter('=')?.trim()?.toDoubleOrNull()?.let { it > 0 } == true
+    private fun retrySmallPhotos(images: File, photoCount: Int, viewCount: Int): Int? {
+        if (photoCount > 40 || StatFs(workDir.path).availableBytes < ReconPlan.storageNeededBytes(photoCount)) return null
+        val input = File(workDir, "small-photo-input")
+        val candidate = File(workDir, "small-photo-scene")
+        try {
+            val photos = images.listFiles { file -> file.isFile && file.extension == "jpg" }?.sortedBy { it.name }
+                ?: return null
+            val prepared = try {
+                SmallPhotoRetry.prepare(photos, input) { if (cancelled) throw Stop(null, null) }
+            } catch (e: java.io.IOException) {
+                Log.w(TAG, "could not prepare the alternate photos", e)
+                return null
+            }
+            if (!prepared) return null
+            Log.i(TAG, "Retrying camera placement with 2× sampling for ${photos.size} small JPEGs")
+            val settings = ReconPlan.choose(photos.size, memAvailableMb(), cpuCores)
+            val imported = execExitCode("makescene", ReconPlan.Args.import(input.path, candidate.path), Stage.CAMERAS, 1)
+            if (imported != 0 || File(candidate, "views").listFiles { it.isDirectory }?.size != viewCount) return null
+            val result = execExitCode(
+                "sfmrecon", ReconPlan.Args.sfm(candidate.path, settings.sfm), Stage.CAMERAS, 1,
+                guardMb = if (settings.sfm == ReconPlan.SfmSetting.HIGH) ReconPlan.GUARD_MB else null,
+            )
+            if (result != 0) return null
+            val recovered = registeredViews(candidate)
+            if (recovered < ReconPlan.minPlacement(viewCount)) return null
+
+            val previous = File(workDir, "initial-scene")
+            Files.move(scene.toPath(), previous.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            try {
+                Files.move(candidate.toPath(), scene.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            } catch (error: java.io.IOException) {
+                Files.move(previous.toPath(), scene.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                throw error
+            }
+            previous.deleteRecursively()
+            return recovered
+        } finally {
+            input.deleteRecursively()
+            candidate.deleteRecursively()
+        }
+    }
+
+    private fun registeredViews(directory: File = scene): Int =
+        File(directory, "views").listFiles { f -> f.isDirectory }.orEmpty().count { view ->
+            val focal = File(view, "meta.ini").takeIf { it.isFile }?.useLines { lines ->
+                lines.firstOrNull { it.startsWith("focal_length") }?.substringAfter('=')?.trim()?.toDoubleOrNull()
+            }
+            focal != null && focal.isFinite() && focal > 0 && File(view, "undistorted.png").isFile
         }
 
     /** MemAvailable from /proc/meminfo in MB, or -1 if unreadable. */
@@ -341,6 +488,7 @@ class ReconRunner(
         const val AUTO_BOX = "objbox_auto.txt"
         const val MIN_PHOTOS = 10
         private const val GUARD_STOPPED = -9999
+        internal const val REVIEW_INPUT_COUNT = "review-input-count.txt"
         private const val MB = 1024L * 1024
 
         /** The kept scene of a build paused for review (or still running). */
@@ -359,6 +507,17 @@ class ReconRunner(
             FileOutputStream(tmp).use { it.write(s.encode().toByteArray(Charsets.UTF_8)); it.fd.sync() }
             Files.move(tmp.toPath(), File(dir, STATUS).toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
             File(dir, "scene").deleteRecursively()
+        }
+
+        /** A review can only be resumed with the photos the camera analysis read. */
+        internal fun isReviewCurrent(status: ReconStatus, capture: File, scene: File): Boolean {
+            if (!File(scene, "objbox.txt").isFile) return false
+            val inputCount = runCatching {
+                File(scene, REVIEW_INPUT_COUNT).takeIf { it.isFile }?.readText()?.trim()?.toIntOrNull()
+            }.getOrNull() ?: status.photos
+            if (inputCount == 0) return true // Existing review snapshots may predate the photo count.
+            val count = File(capture, CaptureStore.IMAGES).listFiles { it.isFile && it.extension == "jpg" }?.size
+            return count == inputCount
         }
 
         /** Reads a capture's last reconstruction status, or null if it never ran. */

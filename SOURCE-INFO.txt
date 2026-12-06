@@ -1,0 +1,5 @@
+Object Scanner 0.2.0 (app.objectscanner, build 2)
+
+Object Scanner is a modified version of Strata:3D. The included source snapshot was used to build the Android app. See LICENSE, NOTICE and third_party/ in the archive for licensing and attribution. See BUILDING.md and tools/recon/README.md for the Android build, native engine revisions and patches.
+
+This APK uses the nine unchanged ARM64 reconstruction tools from the Strata:3D v0.9.0 reference APK. tools/recon/import_reference_tools.py verifies the upstream APK and can import the same tools. The archive includes the native build scripts and patches. The reference release is at https://github.com/damzenquis/Strata-3D/releases/tag/v0.9.0 and its tagged source is at https://github.com/damzenquis/Strata-3D/tree/v0.9.0.

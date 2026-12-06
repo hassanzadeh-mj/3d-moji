@@ -3,6 +3,7 @@ package app.strata3d.capture.recon
 import app.strata3d.model.GltfParser
 import app.strata3d.model.LengthUnit
 import app.strata3d.model.TexturedObj
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -43,6 +44,22 @@ class ModelExportTest {
         val json = String(glb, 20, head.getInt(12))
         assertTrue(json.contains("\"mimeType\":\"image/png\""))
         assertTrue(json.contains("KHR_materials_unlit"))
+    }
+
+    @Test fun `streamed GLB retains the geometry and embedded texture`() {
+        val dir = tmp.newFolder()
+        File(dir, "model.obj").writeText(obj)
+        File(dir, "model.mtl").writeText("newmtl m\nmap_Kd m.png\n")
+        File(dir, "m.png").writeBytes(png)
+        val out = ByteArrayOutputStream()
+
+        ModelExport.write(dir, ModelExport.Format.GLB, out) { true }
+
+        val bytes = out.toByteArray()
+        val header = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(bytes.size, header.getInt(8))
+        assertEquals(2, GltfParser.parse(bytes.inputStream(), bytes.size.toLong()).triangleCount)
+        assertArrayEquals(png, bytes.copyOfRange(bytes.size - 12, bytes.size - 1))
     }
 
     @Test fun `OBJ zip holds the model, materials and colour images`() {

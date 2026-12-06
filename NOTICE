@@ -28,3 +28,10 @@ meshoptimizer (https://github.com/zeux/meshoptimizer): app/src/main/java/app/str
 is a Kotlin port of meshoptimizer's reference decoder (meshopt_decoder_reference.js).
 Copyright (c) 2016-2026 Arseny Kapoulkine. Licensed under the MIT License;
 see third_party/meshoptimizer-LICENSE.md.
+
+MediaPipe Tasks and the MagicTouch interactive segmentation model
+(https://developers.google.com/edge/mediapipe/solutions/vision/interactive_segmenter),
+used to isolate objects during offline reconstruction. Licensed under the
+Apache License, Version 2.0; see third_party/3d-model-viewer-LICENSE.txt.
+The unmodified model is from
+https://huggingface.co/litert-community/MediaPipe-InteractiveSegmenter-MagicTouch.

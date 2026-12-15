@@ -1,0 +1,5 @@
+Turn photos of an object into a textured 3D model with Moji Studio. Take photos in the app or import JPEGs from your phone. Review camera coverage, add missing angles, and adjust object masks before reconstructing. The ARM64 scanning engine runs on-device.
+
+Save your finished model as GLB or OBJ. Open common 3D file types, inspect mesh details, measure distances, cut cross-sections and save snapshots.
+
+Moji Studio works offline and does not upload your scans.

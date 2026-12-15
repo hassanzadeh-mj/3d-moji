@@ -1,0 +1,41 @@
+name: Build scanner APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scanner-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Install Android build tools
+        run: sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "ndk;29.0.14206865" "cmake;3.22.1"
+      - name: Compile the ARM64 reconstruction engine
+        run: |
+          tools/recon/build.sh
+          tools/recon/openmvs/build_openmvs.sh
+      - name: Assemble the scanner
+        run: ./gradlew assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: moji-studio-scanner
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error

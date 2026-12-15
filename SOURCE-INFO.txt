@@ -1,0 +1,5 @@
+Moji Studio for Android
+
+Modified for Moji Studio on 2026-12-15. The app preserves the on-device reconstruction pipeline and includes a new identity, Android namespace and user interface.
+
+See LICENSE and NOTICE for licensing and provenance. BUILDING.md and tools/recon/README.md document how to build the Android app and native reconstruction tools. The reconstruction scripts compile the native tools from the included source and pinned third-party libraries.
